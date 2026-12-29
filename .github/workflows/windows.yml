@@ -1,0 +1,13 @@
+name: ClipDeck on Windows
+on:
+  push:
+    branches: [windows-test]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -X utf8 -u test/test_windows.py test
