@@ -5,13 +5,12 @@ from pathlib import Path
 W = Path(sys.argv[1]).resolve(); HOME = Path(os.environ["LOCALAPPDATA"]) / "ClipDeck"
 desk = Path(os.environ["USERPROFILE"]) / "Desktop" / "my clips"; desk.mkdir(parents=True, exist_ok=True); exe = desk / "ClipDeck.exe"
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-release = {}
+release = {}; OLD, NEW = "1.1.1", "9.9.9"
 class Page(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
-        if self.path == "/dl": body = release["file"].read_bytes()
-        elif release and self.path.endswith("/releases/latest"):
-            body = json.dumps({"tag_name": "v" + release["version"], "assets": [{"name": "ClipDeck.exe", "size": 1, "digest": "sha256:" + sha(release["file"]), "browser_download_url": "http://127.0.0.1:8790/dl"}]}).encode()
+        if release and self.path == "/tester/clipdeck/HEAD/ClipDeck.exe": body = release["file"].read_bytes()
+        elif release and self.path == "/tester/clipdeck/HEAD/update.json": body = json.dumps({"version": release["version"], "sha256": sha(release["file"])}).encode()
         else: self.send_response(404); self.end_headers(); return
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 8790), Page).serve_forever, daemon=True).start()
@@ -34,7 +33,7 @@ def step(name):
 def _():
     shutil.copy(W / "ClipDeck-old.exe", exe)
     subprocess.run([str(exe), "--background"], timeout=900)
-    assert api("ping").get("version") == "1.1.0", api("ping")
+    assert api("ping").get("version") == OLD, api("ping")
     return ps(f"'{{0:N0}} MB' -f ((Get-ChildItem -Recurse '{HOME}' | Measure-Object Length -Sum).Sum/1MB)")
 @step("window opens")
 def _():
@@ -71,17 +70,17 @@ def _(): return inside(W / "test_pages.py", W / "work dir" / "final.mp4", W / "w
 @step("updates itself")
 def _():
     assert api("settings", {"per_day": 5}).get("ok")
-    release.update(version="1.1.1", file=W / "ClipDeck-new.exe"); api("settings", {"updates": True})
+    release.update(version=NEW, file=W / "ClipDeck-new.exe"); api("settings", {"updates": True})
     for i in range(90):
         time.sleep(1)
-        if api("ping").get("version") == "1.1.1": break
-    assert api("ping").get("version") == "1.1.1", (api("ping"), api("state").get("update"))
+        if api("ping").get("version") == NEW: break
+    assert api("ping").get("version") == NEW, (api("ping"), api("state").get("update"))
     assert sha(exe) == sha(W / "ClipDeck-new.exe"), "the file on the desktop is still the old one"
     assert api("state")["settings"]["per_day"] == 5
     return f"{i+1} s"
 @step("an old copy does not bring the old version back")
 def _():
-    subprocess.run([str(W / "ClipDeck-old.exe")], timeout=60); assert api("ping").get("version") == "1.1.1", api("ping")
+    subprocess.run([str(W / "ClipDeck-old.exe")], timeout=60); assert api("ping").get("version") == NEW, api("ping")
 @step("quits")
 def _():
     api("quit", {}); time.sleep(3); assert not api("ping")
