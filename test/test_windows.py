@@ -5,7 +5,7 @@ from pathlib import Path
 W = Path(sys.argv[1]).resolve(); HOME = Path(os.environ["LOCALAPPDATA"]) / "ClipDeck"
 desk = Path(os.environ["USERPROFILE"]) / "Desktop" / "my clips"; desk.mkdir(parents=True, exist_ok=True); exe = desk / "ClipDeck.exe"
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-release = {}; OLD, NEW = "1.3.2", "9.9.9"
+release = {}; OLD, NEW = "1.4.0", "9.9.9"
 class Page(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):

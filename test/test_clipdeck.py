@@ -328,7 +328,8 @@ boom(3)
 assert not app.live_log
 boom(5.5)
 source = json.loads(app.q("select sources from clips where kind='live'")[0]["sources"])[0]
-assert source["live"] and 45 <= source["end"] - source["start"] <= 55 and source["known"] and abs(source["start"] - (5000 - 12 - 35)) < 2, source
+assert source["live"] and source["known"] and round(source["end"] - source["start"]) == 120 and abs(source["start"] - (5000 - 12 - 60)) < 2 and source["boom"] == 60, source  # a minute on both sides
+assert abs(source["from"] - (time.time() - 12 - 60)) < 3
 app.on_air[sid]["info"]["category"] = "Just Chatting"
 boom(6)
 app.on_air[sid]["info"]["category"] = "Chess"
@@ -391,10 +392,59 @@ first = app.q("select id from clips where channel=1 and status='queued' order by
 assert app.work_once() and len(looks) == 2 and app.one("clips", first)["status"] == "review" and json.loads(app.one("clips", first)["sources"])[0]["start"] == 200, (looks, app.one("clips", first))
 app.save_channel(1, autopilot=False, topic="")
 
+# Two streamers of the channel play each other: both sides go into the clip, once, and only when they really are together.
+app.q("delete from clips where channel=1")
+shutil.rmtree(tmp / "clips")
+(tmp / "clips").mkdir()
+app.q("update streamers set allowed=1, gone=0")
+app.save_channel(1, streamers=[sid, sid2], duel=True, topic="", autopilot=False)
+engine.probe = lambda p: (1920, 1080, 120.0)
+engine.loudness = lambda p, s: np.full(120, -30.0)
+now, did = time.time(), []
+moment = {"id": "v@1", "url": "vod-a", "title": "CHESS", "platform": "twitch", "views": 0, "live": True, "login": "a", "start": 1000, "end": 1120, "boom": 60, "from": now - 500, "at": now - 440, "game": "Chess", "seconds": 120}
+services.take_moment = lambda source, out: Path(out).write_bytes(b"a side")
+services.recording_at = lambda login, when: did.append((login, round(when - now))) or {"url": "vod-" + login, "started": now - 4000, "category": "Chess"}
+services.take_running = lambda url, out, a, b, most=1080: did.append((url, round(a), round(b), most)) or Path(out).write_bytes(b"b side")
+engine.on_a_call = lambda a, b, expect: {"shift": 11.5, "a": 11.6, "b": 11.4}
+engine.cam_of = lambda p: {"x": 0, "y": 0, "w": 0.25, "h": 0.3}
+engine.who_talks = lambda a, b, call: [(0, 50, "a"), (50, 120, "b")]
+engine.both_views = lambda a, b, ca, cb, shift, spans, call, out: did.append(("both", shift, call)) or Path(out).write_bytes(b"both sides")
+
+
+def live_clip(**changes):
+    id = app.q("insert into clips(streamer_id, channel, kind, sources, auto, created) values(?,1,'live',?,1,?)", sid, json.dumps([{**moment, **changes}]), time.time())
+    del did[:], prompts[:]
+    assert app.work_once() and app.one("clips", id)["status"] == "review", app.one("clips", id)
+    return app.one("clips", id)
+
+
+both = live_clip()
+assert did == [("b", -440), ("vod-b", 3490, 3630, 720), ("both", 11.5, True)], did
+assert (tmp / "clips" / str(both["id"]) / "src.mp4").read_bytes() == b"both sides" and json.loads(both["areas"])["face"]["w"] == 0.3, (list((tmp / "clips" / str(both["id"])).iterdir()), (tmp / "clips" / str(both["id"]) / "src.mp4").read_bytes(), both["areas"], both["sources"])
+writer = next(p for p in prompts if "Transcript, one word" in p)
+assert "A and B, who are in the same game" in writer and "exploded at second 60" in writer and "best 25 to 60 seconds" in writer and "twitch.tv/b" in both["description"], writer[-700:]
+assert web.get("/api/state", **ok).json["clips"][0]["streamer"] == "A and B"
+web.post(f"/api/clips/{both['id']}", json={"action": "save", "hook": "Another hook"}, **ok)
+del did[:]
+assert app.work_once() and not did  # a new hook does not put them together again
+engine.on_a_call = lambda a, b, expect: None
+answers["together"] = {"together": False}
+apart = live_clip()
+assert (tmp / "clips" / str(apart["id"]) / "src.mp4").read_bytes() == b"a side" and not any(d[0] == "both" for d in did)
+answers["together"] = {"together": True}  # not on a call, but in the same game
+live_clip()
+assert did[-1] == ("both", 10.0, False)
+live_clip(game="Just Chatting")
+assert len(did) == 1  # another category, so the other stream is not even downloaded
+app.save_channel(1, duel=False)
+live_clip()
+assert not did
+app.save_channel(1, streamers=[sid])
+
 # A crash in the middle of an upload must not post twice.
-app.q("update clips set status='posting' where id=?", first)
+app.q("update clips set status='posting' where id=?", both["id"])
 app.start_storage()
-assert app.one("clips", first)["status"] == "failed"
+assert app.one("clips", both["id"])["status"] == "failed"
 
 # Data from 1.1 moves over: the channel keeps its sign-in, settings, streamers and numbers.
 shutil.rmtree(tmp)
