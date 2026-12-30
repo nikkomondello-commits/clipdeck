@@ -363,6 +363,10 @@ assert cut[-1] == "viewer"
 # Playlists and transcripts.
 playlist = "#EXTM3U\n#EXT-X-MAP:URI=\"init-0.mp4\"\n" + "".join(f"#EXTINF:10.000,\n{i}.mp4\n" for i in range(12))
 assert services.pieces_between(playlist, 35, 62) == ("init-0.mp4", ["3.mp4", "4.mp4", "5.mp4", "6.mp4"], 30.0, 120.0) and services.pieces_between(playlist, 200, 210)[1] == []
+# A stream that just ended comes from YouTube as bits of a few seconds. All bits of the moment are needed, not only one.
+bits = {"url": "v", "target_duration": 5, "fragments": [{"url": f"v?sq={n}"} for n in range(100)]}
+assert services.bits_between(bits, 61, 74) == (["v?sq=12", "v?sq=13", "v?sq=14"], 60.0, 500.0) and services.bits_between(bits, 600, 610)[0] == []
+assert services.bits_between({"fragment_base_url": "http://a/b/", "fragments": [{"path": "init"}] + [{"path": f"{n}.m4s", "duration": 4} for n in range(5)]}, 5, 9) == (["http://a/b/init", "http://a/b/1.m4s", "http://a/b/2.m4s"], 4.0, 20.0)
 words = {"events": [{"tStartMs": 0, "segs": [{"utf8": "hello"}, {"utf8": " there"}]}, {"tStartMs": 4000, "aAppend": 1, "segs": [{"utf8": "\n"}]}, {"tStartMs": 5000, "segs": [{"utf8": "chat"}]}, {"tStartMs": 12000, "segs": [{"utf8": "queen"}]}]}
 assert services.read_words(json.dumps(words)) == [(0, "hello there chat"), (12, "queen")]
 
