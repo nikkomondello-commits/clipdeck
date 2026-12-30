@@ -48,6 +48,16 @@ assert web.post("/api/quit", data="{}", **ok).status_code == 415
 app.save_settings(claude_key="sk-hidden")
 assert "sk-hidden" not in web.get("/api/state", **ok).text
 
+# After an update ClipDeck says what is new, until Got it. A first install says nothing.
+assert web.get("/api/state", **ok).json["news"] == []
+app.save_settings(seen="1.2.1")
+told = web.get("/api/state", **ok).json["news"]
+assert len(told) >= 5 and any("Live tab" in x for x in told), told
+app.save_settings(seen="1.3.0")
+assert not any("Live tab" in x for x in web.get("/api/state", **ok).json["news"])
+web.post("/api/settings", json={"seen": True}, **ok)
+assert web.get("/api/state", **ok).json["news"] == [] and app.settings()["seen"] == app.VERSION
+
 # No clips without permission.
 sid = app.q("insert into streamers(login, name) values('a','A')")
 assert "allows clipping" in web.post("/api/clips", json={"streamer_id": sid}, **ok).json["error"]
