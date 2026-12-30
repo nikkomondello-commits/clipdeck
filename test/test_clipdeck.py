@@ -351,6 +351,15 @@ mute = web.post("/api/clips", json={"streamer_id": sid, "clip_ids": ["d"]}, **ok
 kept_download, services.download = services.download, lambda url, out, *a, **k: Path(out).write_bytes(b"silent")
 assert app.work_once() and "without sound" in app.one("clips", mute)["note"] and not (tmp / "clips" / str(mute) / "src.mp4").exists(), app.one("clips", mute)
 services.download = kept_download
+# A clip that an older version made from a few wrong seconds starts over when it is tried again.
+long_probe, src = engine.probe, tmp / "clips" / "leftover.mp4"
+src.write_bytes(b"x")
+moment = [{"start": 100.0, "end": 145.0}]
+for seconds, fine in ((5.0, False), (45.0, True)):
+    engine.probe = lambda p: (1920, 1080, seconds)
+    assert app.complete(src, moment) is fine and app.complete(src, [{"url": "a clip"}])
+engine.probe = long_probe
+src.unlink()
 web.post(f"/api/clips/{mute}", json={"action": "retry"}, **ok)
 assert app.work_once() and app.one("clips", mute)["status"] == "review", app.one("clips", mute)
 
