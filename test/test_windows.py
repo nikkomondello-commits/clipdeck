@@ -5,7 +5,7 @@ from pathlib import Path
 W = Path(sys.argv[1]).resolve(); HOME = Path(os.environ["LOCALAPPDATA"]) / "ClipDeck"
 desk = Path(os.environ["USERPROFILE"]) / "Desktop" / "my clips"; desk.mkdir(parents=True, exist_ok=True); exe = desk / "ClipDeck.exe"
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-release = {}; OLD, NEW = "1.4.2", "9.9.9"
+release = {}; OLD, NEW = "1.5.0", "9.9.9"
 class Page(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
@@ -65,6 +65,8 @@ def _(): return inside(W / "test_clipdeck.py")
 def _():
     ps(f"Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('{W}\\talk.wav'); $s.Speak('He has one bullet left, and he still wins the round. That was the best shot of the whole stream.'); $s.Dispose()")
     return inside(W / "test_video.py", W, HOME / "data" / "models")
+@step("clip editor in Edge")
+def _(): return inside(W / "test_cut.py", W / "work dir" / "src.mp4", W / "talk.wav")
 @step("sign-in, posting and Studio in Edge")
 def _(): return inside(W / "test_pages.py", W / "work dir" / "final.mp4", W / "work dir" / "cover.jpg")
 @step("updates itself")

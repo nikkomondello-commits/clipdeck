@@ -23,6 +23,15 @@ spans = engine.keep_spans(db, 0.05, [{"t": "hm", "a": 4.0, "b": 4.2}], 0, 10)
 assert abs(sum(b - a for a, b in spans) - 7.7) < 0.3 and any(a <= 4.0 and b >= 4.2 for a, b in spans), spans
 assert engine.keep_spans(np.full(200, -20.0), 0.05, [], 0, 10) == [(0, 10)]
 assert engine.remap(5, [(0, 2), (4, 8)]) == 3 and engine.remap(3, [(0, 2), (4, 8)]) == 2
+# The timeline of the clip editor: pieces in another order and at another speed take their words along, and nonsense becomes something safe.
+cut = engine.clean_cut({"parts": [{"a": 10, "b": 14, "speed": 2}, {"a": 0, "b": 5}, {"a": 3, "b": 3.01}], "zooms": [{"t": "x", "by": 9}], "texts": [{"text": "a", "a": 99}], "sounds": [{"file": "sound-1.m4a", "at": -4}, {"file": "../secret"}], "hook": None}, 20.0, {"sound-1.m4a"})
+assert [p["a"] for p in cut["parts"]] == [10, 0] and engine.lay_out(cut["parts"])[1] == 7 and cut["zooms"][0]["by"] == 0.8 and cut["texts"][0]["a"] < 7 and [x["at"] for x in cut["sounds"]] == [0], cut
+assert [(x["t"], a, b) for x, a, b in engine.on_timeline([{"t": "one", "a": 1, "b": 2}, {"t": "late", "a": 12, "b": 13}, {"t": "gone", "a": 7, "b": 8}], cut["parts"], lambda x: x["a"], lambda x: x["b"])] == [("late", 1, 1.5), ("one", 3, 4)]
+assert engine.clean_cut("x", 500.0)["parts"] == [{"a": 0.0, "b": engine.MAX_SECONDS, "speed": 1.0, "volume": 1.0}]
+own = engine.clean_format(engine.OWN)
+for face, areas, on, game in ((None, {}, False, 900 / 1920), ((0.1, 0.2, 0.05), {}, True, 0.625), ((0.5, 0.5, 0.3), {}, False, 1)):  # ClipDeck's own look, spelled out for the editor
+    look = engine.spelled_out(own, areas, 1920, 1080, face)
+    assert look["spec"]["layers"]["face"]["on"] is on and abs(look["spec"]["layers"]["game"]["h"] - game) < 0.01 and ("face" in look["areas"]) is on and not look["spec"]["auto"], (face, look)
 loud = np.full(4000, -30.0)
 loud[1000:1010] = loud[3000:3010] = -10
 assert sorted(round(p / 10) for p in engine.peaks(loud, 5, 120)) == [100, 300]
@@ -258,16 +267,43 @@ for _ in range(50):
     if app.now_doing.get("video_ready") == own:
         break
     time.sleep(0.1)
-c = web.get(f"/api/clips/{own}", **ok).json
-assert [f["name"] for f in c["found"]] == ["Face cam", "Minimap"] and c["trim"] == [60, 105] and c["areas"]["face"]["w"] == 0.2 and c["title"] == "My game", c
+folder = tmp / "clips" / str(own)
+kept_editor, engine.for_editor = engine.for_editor, lambda folder, words, a, b, fmt, areas: {"length": 200.0, "ratio": 16 / 9, "wave": [], "found": [], "spec": engine.clean_format({}), "areas": areas, "cut": {"parts": [{"a": 0, "b": 9, "speed": 1, "volume": 1}], "zooms": []}}
+c = web.get(f"/api/clips/{own}/edit", **ok).json
+assert cuts == [(60, 105)] and [f["name"] for f in c["found"]] == ["Face cam", "Minimap"] and c["whole"]["trim"] == [60, 105] and c["state"]["areas"]["face"]["w"] == 0.2 and c["title"] == "My game" and c["new"], c
 piece = {"id": "map1", "name": "Minimap", "x": 0.7, "y": 0.4, "w": 0.3, "h": 0.2, "round": 1, "area": {"x": 0.8, "y": 0, "w": 0.2, "h": 0.3}}
-web.post(f"/api/clips/{own}", json={"action": "layout", "spec": {"pieces": [piece]}, "areas": c["areas"], "trim": [61, 90]}, **ok)
+edit = c["state"] | {"spec": {"pieces": [piece]}, "hook": "Watch the map"}
+edit["cut"] = {"parts": [{"a": 20, "b": 30, "speed": 2}, {"a": 0, "b": 5}, {"a": 7, "b": 7}], "sounds": [{"file": "../x"}], "texts": [{"text": "wow", "a": 3, "b": 4}]}
+for later in (True, False):  # closing the editor keeps the work, and only "Make the video" makes it
+    web.post(f"/api/clips/{own}", json={"action": "edit", "state": edit, "later": later}, **ok)
+    assert (app.one("clips", own)["status"] == "queued") is not later
+    if later:
+        back = web.get(f"/api/clips/{own}/edit", **ok).json
+        assert back["state"]["hook"] == "Watch the map" and not back["new"] and len(back["state"]["cut"]["parts"]) == 2 and not back["state"]["cut"]["sounds"], back
 used = []
-engine.render = lambda folder, words, hook, a, b, fmt, areas: used.append((a, b, fmt, areas)) or (Path(folder, "final.mp4").write_bytes(b"x"), {"seconds": 28.0, "cut": 2.0, "punches": 3})[1]
-assert app.work_once() and app.one("clips", own)["status"] == "review" and cuts == [(61, 90)], app.one("clips", own)
-assert used[0][0] == 0 and used[0][2]["pieces"][0]["name"] == "Minimap" and used[0][3]["face"]["w"] == 0.2 and "Clip from" not in app.one("clips", own)["description"], used
-web.post(f"/api/clips/{own}", json={"action": "layout", "spec": {}, "areas": {}, "trim": [61, 90]}, **ok)
-assert app.work_once() and len(cuts) == 1  # only the layout changed, so the video is not cut again
+engine.render = lambda folder, words, hook, a, b, fmt, areas, cut: used.append((hook, fmt, areas, cut)) or (Path(folder, "final.mp4").write_bytes(b"x"), {"seconds": 28.0, "cut": 2.0, "punches": 3})[1]
+assert app.work_once() and app.one("clips", own)["status"] == "review", app.one("clips", own)
+hook, fmt, areas, cut = used[0]
+assert hook == "Watch the map" and fmt["pieces"][0]["name"] == "Minimap" and areas["face"]["w"] == 0.2 and "Clip from" not in app.one("clips", own)["description"]
+assert [(p["a"], p["b"], p["speed"]) for p in cut["parts"]] == [(20, 30, 2), (0, 5, 1)] and cut["texts"][0]["text"] == "wow" and not (folder / "draft.json").exists(), cut
+web.post(f"/api/clips/{own}", json={"action": "part", "trim": [61, 90]}, **ok)
+for _ in range(50):
+    if app.now_doing["video_ready"] == own:
+        break
+    time.sleep(0.1)
+assert cuts[-1] == (61, 90) and app.one("clips", own)["status"] == "draft" and not app.one("clips", own)["edit"]
+engine.for_editor = kept_editor
+
+# The AI's first edit: it never cuts into a word, keeps the order it chose, and falls back to the measured cut.
+engine.loudness, kept_loud = lambda p, step: np.full(600, -20.0), engine.loudness
+engine.probe, kept_probe = lambda p: (1920, 1080, 30.0), engine.probe
+words = [{"t": f"w{n}", "a": n * 1.0, "b": n + 0.8} for n in range(30)]
+answers = {"keep": {"hook": "Best first", "keep": [{"start": 20.4, "end": 28}, {"start": 0, "end": 10.5}], "zooms": [22.0], "texts": [{"text": "nice", "at": 1.0, "seconds": 2}, {"text": "cut away", "at": 15, "seconds": 2}]}} | answers
+first = web.post(f"/api/clips/{own}/auto-edit", json={"state": edit | {"words": words}, "wish": "faster"}, **ok).json
+assert first["hook"] == "Best first" and [round(p["a"], 1) for p in first["cut"]["parts"]] == [19.9, 0.0] and first["cut"]["parts"][1]["b"] >= 10.8 and [x["text"] for x in first["cut"]["texts"]] == ["nice"] and 9 < first["cut"]["texts"][0]["a"] < 9.3, first
+answers["keep"]["keep"] = []
+assert len(web.post(f"/api/clips/{own}/auto-edit", json={"state": edit | {"words": words}}, **ok).json["cut"]["parts"]) == 1
+engine.loudness, engine.probe = kept_loud, kept_probe
 app.save_channel(1, approval=True)
 
 # The live chat: a quiet chat, a wave of many people, one person spamming, and commands to a bot.
