@@ -6,8 +6,22 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[sites]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: python -X utf8 -u test/test_windows.py test
+  sites:
+    if: contains(github.event.head_commit.message, '[sites]')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Start-Process -Wait test\ClipDeck-old.exe --background
+          $d = "$env:LOCALAPPDATA\ClipDeck"
+          $py = (Get-ChildItem "$d\cache\environments-v2\app-*\Scripts\python.exe")[0].FullName
+          $env:PYTHONPATH = "$d\app"; $env:PYTHONUTF8 = "1"; $env:PATH = "$(Split-Path $py);$env:PATH"
+          & $py -u test\test_sites.py
