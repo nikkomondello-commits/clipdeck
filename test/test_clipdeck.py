@@ -31,7 +31,7 @@ wild = engine.clean_format({"shape": "round", "layers": {"face": {"x": 5, "y": -
 assert wild["shape"] == "tall" and wild["captions"]["font"] in engine.FONT_FILES and all(0 <= b[k] <= 1 for b in wild["layers"].values() for k in "xywh"), wild
 
 # The same moment clipped twice counts once, and links must point at the network they name.
-clip = lambda i, views, at: {"id": i, "url": "u", "title": "t", "view_count": views, "duration": 9, "timestamp": at}
+clip = lambda i, views, at: {"id": i, "url": "u", "title": "t", "view_count": views, "duration": 29, "timestamp": at}
 merged = services.merge_moments([clip("a", 5, 100), clip("b", 9, 130), clip("c", 7, 900)])
 assert [(m["id"], m["people"]) for m in merged] == [("b", 2), ("c", 1)]
 assert services.clean_links({"youtube": "https://youtube.com/@x", "x": "https://x.com.evil.io/a", "kick": "javascript:alert(1)"}) == {"youtube": "https://youtube.com/@x"}
@@ -72,7 +72,7 @@ def ask(settings, system, prompt, properties, web=False, images=()):
 services.ask = ask
 services.top_clips = lambda *a, **k: [dict(m, title=m["id"]) for m in services.merge_moments([clip("a", 5, 100), clip("c", 7, 900), clip("d", 1, 5000)])]
 services.download = lambda url, out, *a, **k: Path(out).write_bytes(b"x")
-engine.transcribe = lambda *a: [{"t": "vandle", "a": 1, "b": 2}]
+engine.transcribe = lambda *a, **k: [{"t": "vandle", "a": 1, "b": 2}]
 engine.probe = lambda p: (1920, 1080, 30.0)
 engine.cover = lambda *a: None
 engine.render = lambda folder, words, hook, a, b, *look: (Path(folder, "final.mp4").write_bytes(b"x"), {"seconds": 28.0, "cut": 2.0, "punches": 3})[1]
@@ -171,7 +171,7 @@ assert list(web.get("/api/state", **ok).json["streamers"][0]["areas"]) == ["face
 assert updates.number("v1.10.0") > updates.number("1.9.3")
 
 # Every video on the channel is analyzed, with the words it opens with.
-engine.transcribe = lambda *a: [{"t": "watch", "a": 0, "b": 1}, {"t": "this", "a": 1, "b": 2}]
+engine.transcribe = lambda *a, **k: [{"t": "watch", "a": 0, "b": 1}, {"t": "this", "a": 1, "b": 2}]
 app.now_doing["counted"].clear()
 app.analyze(app.channel(1))
 assert not app.now_doing["study_error"] and "made by hand | opens with: watch this" in prompts[-1] and app.q("select said from videos where video='old1'")[0]["said"] == "watch this", (app.now_doing, prompts[-1][:600])
@@ -199,6 +199,39 @@ assert seen == [f"browser-{two}"] * 2, seen  # posted from the right account
 assert "Sign in" in web.get("/api/analytics", **ok).json.get("error", "Sign in") and web.get(f"/api/analytics?channel={two}", **ok).json["videos"] == []
 web.post(f"/api/channels/{two}", json={"remove": True}, **ok)
 assert [c["id"] for c in web.get(f"/api/state?channel={two}", **ok).json["channels"]] == [1] and "at least one" in web.post("/api/channels/1", json={"remove": True}, **ok).json["error"]
+
+# A stream that is still running is never taken: it has no end, so its download would not finish.
+real_look, real_top = services.look, services.top_clips
+page = {"https://www.youtube.com/@j/streams": [{"id": "now", "url": "u", "live_status": "is_live"}, {"id": "being-saved", "url": "u", "live_status": "post_live"}, {"id": "over", "url": "u", "live_status": "was_live"}],
+        "https://www.twitch.tv/j/videos?filter=archives&sort=time": [{"id": "v1", "url": "live-vod"}, {"id": "v2", "url": "old-vod"}]}
+services.look = lambda url, **o: {"entries": page[url]} if url in page else {"is_live": url == "live-vod", "duration": 900, "chapters": [{"title": "Chess"}]}
+person = {"login": "j", "name": "J", "links": json.dumps({"youtube": "https://www.youtube.com/@j"}), "platforms": '["youtube"]'}
+assert services.last_stream(person)["id"] == "over" and services.last_stream({**person, "platforms": '["twitch"]'})["id"] == "v2"
+services.look = real_look
+
+# Clips are at least 20 seconds when the footage allows it, and a clip that is being made can be stopped.
+answers["hook"].update(start=12, end=18)
+short = web.post("/api/clips", json={"streamer_id": sid, "clip_ids": ["c"]}, **ok).json["id"]
+kept_render, spans_seen = engine.render, []
+engine.render = lambda folder, words, hook, a, b, *look: spans_seen.append((a, b)) or kept_render(folder, words, hook, a, b, *look)
+assert app.work_once() and round(spans_seen[-1][1] - spans_seen[-1][0], 2) == 20 and spans_seen[-1][0] < 12 and spans_seen[-1][1] >= 18, (spans_seen, app.one("clips", short))
+engine.render = kept_render
+stop_me = web.post("/api/clips", json={"streamer_id": sid, "clip_ids": ["d"]}, **ok).json["id"]
+real_download = services.download
+
+
+def slow_download(*a, **k):
+    services.report(0.5, "5 MB of 10")
+    busy = next(c for c in web.get("/api/state", **ok).json["clips"] if c["id"] == stop_me)
+    assert busy["progress"]["part"] == 0.5 and busy["progress"]["detail"] == "5 MB of 10" and busy["progress"]["started"] <= busy["progress"]["step_at"] <= time.time(), busy
+    assert web.post(f"/api/clips/{stop_me}", json={"action": "remove"}, **ok).json["status"] == "removed"
+    services.report(0.6)
+    raise AssertionError("it went on after Stop")
+
+
+services.download = slow_download
+assert app.work_once() and app.one("clips", stop_me)["status"] == "removed" and not app.now_doing["step"]
+services.download = real_download
 
 # A video of the person's own: found parts, their own layout, and never posted without being seen.
 app.save_channel(1, approval=False)
