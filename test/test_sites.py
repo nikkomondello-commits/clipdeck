@@ -1,26 +1,22 @@
-"""Cuts short pieces out of the same finished stream with ClipDeck's own functions and checks that they have sound. The pieces are deleted again."""
-import json, subprocess, time
+"""Two real streams that have nothing to do with each other: finding their recordings at one moment works, and ClipDeck must not take them for a pair. The pieces are deleted again."""
+import time
 from pathlib import Path
 import engine, services
-def inside(f):
-    t = subprocess.run([engine.FFMPEG, "-hide_banner", "-i", str(f)], capture_output=True, text=True, errors="replace").stderr
-    return [l.strip().split(": ", 1)[1][:60] for l in t.splitlines() if "Stream #" in l]
 def timed(name, f):
     t = time.time()
     try: r = f(); print(f"{time.time()-t:6.1f} s  {name}: {r}", flush=True); return r
-    except Exception as e: print(f"{time.time()-t:6.1f} s  {name}: {type(e).__name__}: {str(e)[:400]}", flush=True)
+    except Exception as e: print(f"{time.time()-t:6.1f} s  {name}: {type(e).__name__}: {str(e)[:300]}", flush=True)
 print("deno: go")
-st = lambda p: {"login": "jynxzi", "name": "Jynxzi", "links": json.dumps({"kick": "https://kick.com/xqc"}), "platforms": json.dumps([p])}
-for p in ("twitch", "kick"):
-    v = services.finished_stream(st(p), p)
-    full = services.look(v["url"]); f = [f for f in full["formats"] if f.get("height") == 480][-1]
-    for at in (60, 9000):
-        out = Path(f"{p}{at}.mp4")
-        timed(f"{p}: ClipDeck now, at {at}", lambda: (services.download(v["url"], out, at, at + 40), out.stat().st_size, inside(out), "seconds of sound", len(engine.loudness(out, 1.0)))[1:])
-        out.unlink(missing_ok=True)
-        # the way it was: ffmpeg jumps into the stream and copies
-        subprocess.run([engine.FFMPEG, "-y", "-loglevel", "error", "-ss", str(at), "-t", "40", "-i", f["url"], "-c", "copy", "-f", "mp4", str(out)], timeout=300)
-        timed(f"{p}: the old way, at {at}", lambda: (out.stat().st_size, inside(out), "seconds of sound", len(engine.loudness(out, 1.0))))
-        out.unlink(missing_ok=True)
-twitch = services.finished_stream(st("twitch"), "twitch")
-t = time.time(); found = services.stream_moments(twitch, Path("."), 3, "chess"); print(f"{time.time()-t:6.1f} s  loudest chess moments of the whole stream:", [(services.clock(m["start"]), m["known"]) for m in found])
+when, got = time.time() - 400, []
+for who in ("xqc", "caseoh_", "kaicenat", "zackrawrr", "hasanabi", "gmhikaru", "lirik", "summit1g", "shroud", "botezlive", "chess", "sodapoppin", "moonmoon"):
+    rec = timed("recording of " + who, lambda: services.recording_at(who, when))
+    if rec:
+        out = Path(who + ".mp4"); start = when - rec["started"]
+        timed("two minutes of " + who, lambda: (services.take_running(rec["url"], out, start - 60, start + 60, most=720), engine.probe(out))[1])
+        if out.exists(): got.append(out)
+    if len(got) == 2: break
+if len(got) == 2:
+    timed("on a call? (must be None)", lambda: engine.on_a_call(got[0], got[1]))
+    timed("with itself, five seconds apart (must be about 5)", lambda: (engine.ffmpeg("-ss", "5", "-i", got[0], "-t", "100", "-c:a", "aac", "-vn", "late.m4a"), engine.on_a_call("late.m4a", got[0]))[1])
+    for f in got: timed("face cam of " + f.stem, lambda: engine.cam_of(f))
+for f in [*got, Path("late.m4a")]: f.unlink(missing_ok=True)
