@@ -84,6 +84,7 @@ services.top_clips = lambda *a, **k: [dict(m, title=m["id"]) for m in services.m
 services.download = lambda url, out, *a, **k: Path(out).write_bytes(b"x")
 engine.transcribe = lambda *a, **k: [{"t": "vandle", "a": 1, "b": 2}]
 engine.probe = lambda p: (1920, 1080, 30.0)
+engine.has_sound = lambda p: Path(p).read_bytes() != b"silent"
 engine.cover = lambda *a: None
 engine.render = lambda folder, words, hook, a, b, *look: (Path(folder, "final.mp4").write_bytes(b"x"), {"seconds": 28.0, "cut": 2.0, "punches": 3})[1]
 posted, extras = [], []
@@ -341,6 +342,16 @@ page = web.get("/api/live", **ok).json
 assert page["streamers"][0]["on"] and page["air"]["category"] == "Chess" and page["moments"][-1]["status"] == "review" and page["moments"][0]["note"] and page["chat"] is None, page
 while app.q("select 1 from clips where status='queued'"):
     app.work_once()
+
+# A piece without sound is never kept: not from an earlier try, and not when it arrives like that.
+mute = web.post("/api/clips", json={"streamer_id": sid, "clip_ids": ["d"]}, **ok).json["id"]
+(tmp / "clips" / str(mute)).mkdir()
+(tmp / "clips" / str(mute) / "src.mp4").write_bytes(b"silent")
+kept_download, services.download = services.download, lambda url, out, *a, **k: Path(out).write_bytes(b"silent")
+assert app.work_once() and "without sound" in app.one("clips", mute)["note"] and not (tmp / "clips" / str(mute) / "src.mp4").exists(), app.one("clips", mute)
+services.download = kept_download
+web.post(f"/api/clips/{mute}", json={"action": "retry"}, **ok)
+assert app.work_once() and app.one("clips", mute)["status"] == "review", app.one("clips", mute)
 
 # When there is no open recording, a viewer's clip of the same moment is taken.
 services.top_clips = lambda *a, **k: [dict(id="x", url="viewer", at=1050, seconds=30, views=5), dict(id="y", url="other", at=5000, seconds=30, views=900)]
