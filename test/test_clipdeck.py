@@ -259,10 +259,121 @@ web.post(f"/api/clips/{own}", json={"action": "layout", "spec": {}, "areas": {},
 assert app.work_once() and len(cuts) == 1  # only the layout changed, so the video is not cut again
 app.save_channel(1, approval=True)
 
+# The live chat: a quiet chat, a wave of many people, one person spamming, and commands to a bot.
+import socket
+import threading
+
+import live
+
+speed, now, caught = live.Speed(1000), 1000.0, []
+rng = np.random.default_rng(5)
+for second in range(900):
+    now = 1000.0 + second
+    for _ in range(rng.poisson(9 if 600 <= second < 612 else 1.2)):
+        speed.add(f"p{rng.integers(4000)}", now)
+    if 300 <= second < 330:
+        for _ in range(30):
+            speed.add("spammer", now)
+    if m := speed.check(now, 4):
+        caught.append((second, m))
+assert len(caught) == 1 and 600 <= caught[0][1]["at"] - 1000 <= 606 and caught[0][1]["times"] >= 4 and caught[0][0] <= 625, caught
+assert len(speed.graph(now)) == live.BARS and 0.5 < speed.usual(now) < 2
+assert live.parse("@color=#FF0000;display-name=Rook :rook!rook@rook.tmi.twitch.tv PRIVMSG #j :CLIP IT : now") == ("Rook", "#FF0000", "CLIP IT : now")
+assert live.parse(":tmi.twitch.tv 366 a #j :End") is None and live.parse("@color=red;x :a!a@a PRIVMSG #j :hi")[1] == ""
+
+here = socket.create_server(("127.0.0.1", 0))
+
+
+def pretend_twitch():
+    for _ in range(2):  # the connection drops once
+        c = here.accept()[0]
+        heard = c.recv(500).decode()
+        assert "JOIN #jynxzi" in heard and "PASS" not in heard
+        c.sendall(b":x 366 a #jynxzi :End\r\nPING :tmi\r\n:rook!r@r PRIVMSG #jynxzi :he\xc3\xa9 QUEEN\r\n:bot!b@b PRIVMSG #jynxzi :!command\r\n:kn")
+        time.sleep(0.2)
+        c.sendall(b"ight!k@k PRIVMSG #jynxzi :LMAO\r\n")
+        assert b"PONG" in c.recv(500)
+        time.sleep(0.3)
+        c.close()
+
+
+threading.Thread(target=pretend_twitch, daemon=True).start()
+chat = live.Chat("jynxzi", caught.append, dial=lambda: socket.create_connection(here.getsockname()))
+time.sleep(0.4)
+assert chat.connected
+time.sleep(3.6)
+assert [x["text"] for x in chat.picture()["lines"]] == ["heé QUEEN", "LMAO"] * 2 and len(chat.picture(after=3)["lines"]) == 1, chat.picture()["lines"]
+chat.stop()
+
+# An explosion becomes a clip on the channels that asked for it, inside their topic and their clips a day.
+assert services.about_topic("chess", "WILL I REACH 800 ELO IN CHESS?") and services.about_topic("Rainbow Six", "Tom Clancy's Rainbow Six Siege") and not services.about_topic("chess", "Chesapeake", "") and not services.about_topic("", "x")
+app.q("delete from clips where channel=1")
+shutil.rmtree(tmp / "clips")
+(tmp / "clips").mkdir()
+app.save_channel(1, live=True, live_level=4, topic="chess", per_day=2, streamers=[sid], approval=True)
+app.on_air[sid] = {"checked": time.time(), "info": {"title": "800 elo", "started": time.time() - 5000, "recording": "vod", "category": "Chess"}}
+boom = lambda times: app.caught(sid, "a", {"at": time.time() - 12, "end": time.time(), "times": times})
+boom(3)
+assert not app.live_log
+boom(5.5)
+source = json.loads(app.q("select sources from clips where kind='live'")[0]["sources"])[0]
+assert source["live"] and 45 <= source["end"] - source["start"] <= 55 and source["known"] and abs(source["start"] - (5000 - 12 - 35)) < 2, source
+app.on_air[sid]["info"]["category"] = "Just Chatting"
+boom(6)
+app.on_air[sid]["info"]["category"] = "Chess"
+boom(6)
+boom(7)
+assert [m["note"] for m in app.live_log[1:]] == ["Left out: this was Just Chatting", "", "Left out: today's 2 clips are used up"], app.live_log
+cut = []
+services.take_running = lambda url, out, a, b: cut.append((url, round(b - a))) or Path(out).write_bytes(b"x")
+assert app.work_once() and cut and app.one("clips", app.live_log[0]["clip"])["status"] == "review", (cut, app.live_log, app.one("clips", app.live_log[0]["clip"]))
+page = web.get("/api/live", **ok).json
+assert page["streamers"][0]["on"] and page["air"]["category"] == "Chess" and page["moments"][-1]["status"] == "review" and page["moments"][0]["note"] and page["chat"] is None, page
+while app.q("select 1 from clips where status='queued'"):
+    app.work_once()
+
+# When there is no open recording, a viewer's clip of the same moment is taken.
+services.top_clips = lambda *a, **k: [dict(id="x", url="viewer", at=1050, seconds=30, views=5), dict(id="y", url="other", at=5000, seconds=30, views=900)]
+services.download = lambda url, out, *a, **k: cut.append(url) or Path(out).write_bytes(b"x")
+services.take_moment({"url": "", "login": "a", "at": 1000}, tmp / "m.mp4")
+assert cut[-1] == "viewer"
+
+# Playlists and transcripts.
+playlist = "#EXTM3U\n#EXT-X-MAP:URI=\"init-0.mp4\"\n" + "".join(f"#EXTINF:10.000,\n{i}.mp4\n" for i in range(12))
+assert services.pieces_between(playlist, 35, 62) == ("init-0.mp4", ["3.mp4", "4.mp4", "5.mp4", "6.mp4"], 30.0, 120.0) and services.pieces_between(playlist, 200, 210)[1] == []
+words = {"events": [{"tStartMs": 0, "segs": [{"utf8": "hello"}, {"utf8": " there"}]}, {"tStartMs": 4000, "aAppend": 1, "segs": [{"utf8": "\n"}]}, {"tStartMs": 5000, "segs": [{"utf8": "chat"}]}, {"tStartMs": 12000, "segs": [{"utf8": "queen"}]}]}
+assert services.read_words(json.dumps(words)) == [(0, "hello there chat"), (12, "queen")]
+
+# Autopilot takes a stream when it is over: from the transcript when there is one, once, and within the clips a day. The rest waits for the next days.
+app.q("delete from clips where channel=1")
+shutil.rmtree(tmp / "clips")
+(tmp / "clips").mkdir()
+app.save_channel(1, live=False, autopilot=True, per_day=2, topic="chess", streams_seen=[])
+over = {"id": "st1", "url": "https://youtube/st1", "title": "CHESS", "platform": "youtube", "timestamp": time.time() - 9000, "chapters": []}
+services.last_stream = lambda st: over
+services.transcript = lambda video, folder: [(i * 10, "words") for i in range(400)]
+answers["moments"] = {"moments": [{"start": 100 * i, "end": 100 * i + 40, "why": f"why {i}", "score": i} for i in range(1, 5)] + [{"start": 9000, "end": 9040, "why": "past the end", "score": 10}]}
+app.scout()
+queued = [json.loads(c["sources"])[0] for c in app.q("select sources from clips where channel=1 and status='queued' order by id")]
+assert [m["start"] for m in queued] == [400, 300] and "only parts that are about chess" in prompts[-1] and not app.scouting, queued
+app.scout()
+assert app.q("select count(*) n from clips where channel=1")[0]["n"] == 2 and app.room(app.channel(1)) == 0
+assert app.find_source(app.one("streamers", sid), "best", app.channel(1), auto=True)[0][0]["start"] == 200
+
+# Something off topic is put aside and the next one is tried. A clip the person picked is made as it is.
+answers["about"] = {"about": False}
+looks = []
+real_fits, services.fits_topic = services.fits_topic, lambda s, topic, picture, title, words: looks.append(title) or len(looks) > 1
+engine.ffmpeg = lambda *a, **k: None
+services.download = lambda url, out, *a, **k: Path(out).write_bytes(b"x")
+first = app.q("select id from clips where channel=1 and status='queued' order by id")[0]["id"]
+assert app.work_once() and len(looks) == 2 and app.one("clips", first)["status"] == "review" and json.loads(app.one("clips", first)["sources"])[0]["start"] == 200, (looks, app.one("clips", first))
+app.save_channel(1, autopilot=False, topic="")
+
 # A crash in the middle of an upload must not post twice.
-app.q("update clips set status='posting' where id=?", cid)
+app.q("update clips set status='posting' where id=?", first)
 app.start_storage()
-assert app.one("clips", cid)["status"] == "failed"
+assert app.one("clips", first)["status"] == "failed"
 
 # Data from 1.1 moves over: the channel keeps its sign-in, settings, streamers and numbers.
 shutil.rmtree(tmp)
