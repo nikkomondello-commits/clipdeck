@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - shell: pwsh
         run: |
-          Start-Process -Wait test\ClipDeck-old.exe --background
+          python -c "import subprocess; subprocess.run([r'test\ClipDeck-old.exe', '--background'], timeout=600)"
           $d = "$env:LOCALAPPDATA\ClipDeck"
           $py = (Get-ChildItem "$d\cache\environments-v2\app-*\Scripts\python.exe")[0].FullName
           $env:PYTHONPATH = "$d\app"; $env:PYTHONUTF8 = "1"; $env:PATH = "$(Split-Path $py);$env:PATH"
